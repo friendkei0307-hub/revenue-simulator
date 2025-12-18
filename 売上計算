@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <title>売上計算シミュレーター（訪問支援：利用平均計算版）</title>
+    <style>
+        :root { --main-blue: #2c3e50; --light-bg: #f4f7f6; --accent: #3498db; }
+        body { font-family: "Meiryo", sans-serif; background-color: var(--light-bg); margin: 0; padding: 20px; }
+        .container { max-width: 1400px; margin: auto; background: white; padding: 25px; border-radius: 10px; box-shadow: 0 4px 15px rgba(0,0,0,0.1); }
+        h1 { color: var(--main-blue); border-left: 5px solid var(--accent); padding-left: 15px; font-size: 1.4rem; margin-bottom: 20px; }
+        .config-panel { background: #eef2f3; padding: 15px; border-radius: 8px; margin-bottom: 20px; display: flex; gap: 30px; align-items: center; }
+        .config-panel input { width: 80px; padding: 5px; text-align: right; border: 1px solid #ccc; border-radius: 4px; }
+        table { width: 100%; border-collapse: collapse; }
+        th { background: var(--main-blue); color: white; padding: 10px; font-size: 0.85rem; }
+        td { border: 1px solid #ddd; padding: 10px; text-align: center; vertical-align: middle; }
+        input[type="text"] { width: 90%; padding: 6px; border: 1px solid #ccc; border-radius: 4px; }
+        input[type="number"] { width: 70px; padding: 6px; text-align: center; border: 1px solid #3498db; border-radius: 4px; font-weight: bold; }
+        .check-group { display: flex; flex-direction: column; gap: 4px; text-align: left; font-size: 0.8rem; }
+        .check-group label { cursor: pointer; display: flex; align-items: center; gap: 5px; }
+        .res-cell { font-weight: bold; color: #e67e22; background: #fff5e6; font-size: 1.1rem; }
+        .total-row { background: #34495e !important; color: white; font-weight: bold; }
+        .unit-detail { font-size: 0.75rem; color: #7f8c8d; line-height: 1.4; text-align: left; padding-left: 5px; }
+        .special-note { font-size: 0.7rem; color: #e74c3c; display: block; margin-top: 2px; }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <h1>売上計算シミュレーター（訪問支援：利用平均×日数計算）</h1>
+
+    <div class="config-panel">
+        <div><strong>地域区分倍率:</strong> <input type="number" id="areaRate" value="10.0" step="0.1" oninput="calculateAll()"></div>
+        <div style="font-size: 0.8rem; color: #666;">
+            ※児発・放デイ：(基本609 + 加算) × 利用平均 × 開所日数 × 倍率<br>
+            ※保育所等訪問：{(利用平均×日数×850) + (日数×1071)} × 倍率
+        </div>
+    </div>
+
+    <table>
+        <thead>
+            <tr>
+                <th width="40">No</th>
+                <th width="140">事業所名</th>
+                <th width="160">サービスの種類</th>
+                <th width="100">利用平均(人)</th>
+                <th width="100">開所日数(日)</th>
+                <th width="220">加算項目</th>
+                <th width="200">計算用単価の詳細</th>
+                <th>売上合計(月間)</th>
+            </tr>
+        </thead>
+        <tbody id="memberBody"></tbody>
+        <tfoot>
+            <tr class="total-row">
+                <td colspan="7" style="text-align: right;">全事業所 総合計</td>
+                <td id="grand-total">¥ 0</td>
+            </tr>
+        </tfoot>
+    </table>
+</div>
+
+<script>
+    const serviceMaster = [
+        { id: 'ji_ho', name: '児発・放デイ', val: 609 },
+        { id: 'hoiku', name: '保育所等訪問支援', val: 0 }
+    ];
+
+    const addMaster = [
+        { id: 'senmon', name: '専門的支援', val: 187 },
+        { id: 'kahai', name: '加配加算', val: 123 },
+        { id: 'sougei_fuku', name: '送迎往復', val: 108 }
+    ];
+
+    const tbody = document.getElementById('memberBody');
+
+    // 3行作成
+    for (let i = 1; i <= 3; i++) {
+        const tr = document.createElement('tr');
+        tr.innerHTML = `
+            <td>${i}</td>
+            <td><input type="text" placeholder="事業所名"></td>
+            <td>
+                <div class="check-group">
+                    ${serviceMaster.map(s => `
+                        <label><input type="radio" name="svc-${i}" class="svc-check" data-id="${s.id}" data-val="${s.val}" onchange="calculateAll()">${s.name}</label>
+                    `).join('')}
+                </div>
+            </td>
+            <td><input type="number" class="input-avg" value="0" min="0" step="0.1" oninput="calculateAll()"></td>
+            <td><input type="number" class="input-days" value="0" min="0" oninput="calculateAll()"></td>
+            <td>
+                <div class="check-group" id="add-group-${i}">
+                    ${addMaster.map(a => `
+                        <label><input type="checkbox" class="add-check" data-val="${a.val}" onchange="calculateAll()">${a.name}(${a.val})</label>
+                    `).join('')}
+                </div>
+                <span class="special-note" id="note-${i}" style="display:none;">※訪問支援は加算対象外</span>
+            </td>
+            <td class="unit-detail" id="unit-sum-${i}">-</td>
+            <td class="res-total res-cell" id="total-${i}">0</td>
+        `;
+        tbody.appendChild(tr);
+    }
+
+    function calculateAll() {
+        const areaRate = parseFloat(document.getElementById('areaRate').value) || 0;
+        let grandTotal = 0;
+
+        document.querySelectorAll('#memberBody tr').forEach((row, index) => {
+            const i = index + 1;
+            const avgUsers = parseFloat(row.querySelector('.input-avg').value) || 0;
+            const days = parseFloat(row.querySelector('.input-days').value) || 0;
+            
+            const selectedSvc = row.querySelector('.svc-check:checked');
+            const isHoiku = selectedSvc && selectedSvc.dataset.id === "hoiku";
+            const isJiHo = selectedSvc && selectedSvc.dataset.id === "ji_ho";
+            const note = document.getElementById(`note-${i}`);
+            
+            let rowTotal = 0;
+            let displayDetail = "";
+
+            if (isHoiku) {
+                // 【訂正後の保育所等訪問支援の計算】
+                // (利用平均 × 日数 × 850) + (日数 × 1071)
+                const serviceFee = avgUsers * days * 850;
+                const baseFee = days * 1071;
+                rowTotal = Math.floor((serviceFee + baseFee) * areaRate);
+                
+                displayDetail = `サービス料: (${avgUsers}人×${days}日×850)<br>基本報酬: (${days}日×1071)`;
+                note.style.display = "block";
+                // 訪問支援時は加算チェックを無効化表示
+                row.querySelectorAll('.add-check').forEach(c => c.disabled = true);
+            } else if (isJiHo) {
+                // 児発・放デイの計算
+                let addSum = 0;
+                row.querySelectorAll('.add-check:checked').forEach(chk => addSum += parseFloat(chk.dataset.val));
+                
+                const baseVal = 609;
+                const totalUnit = baseVal + addSum;
+                rowTotal = Math.floor(totalUnit * avgUsers * days * areaRate);
+                
+                displayDetail = `(基本${baseVal} + 加算${addSum})<br>× ${avgUsers}人 × ${days}日`;
+                note.style.display = "none";
+                row.querySelectorAll('.add-check').forEach(c => c.disabled = false);
+            } else {
+                displayDetail = "-";
+                note.style.display = "none";
+            }
+
+            document.getElementById(`unit-sum-${i}`).innerHTML = displayDetail;
+            document.getElementById(`total-${i}`).innerText = rowTotal.toLocaleString();
+            grandTotal += rowTotal;
+        });
+
+        document.getElementById('grand-total').innerText = "¥ " + grandTotal.toLocaleString();
+    }
+</script>
+
+</body>
+</html>
